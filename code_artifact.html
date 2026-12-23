@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EventQueue - イベント入場待機管理システム</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts (Inter & Noto Sans JP) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- QR Code Generator Library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans JP', sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+        /* カスタムアニメーション */
+        @keyframes pulse-soft {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.03); opacity: 0.9; }
+        }
+        .animate-pulse-soft {
+            animation: pulse-soft 2s infinite ease-in-out;
+        }
+        /* トースト通知用 */
+        #toast-container {
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 50;
+            pointer-events: none;
+        }
+        .toast {
+            animation: slideUp 0.3s ease-out forwards;
+        }
+        @keyframes slideUp {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+    <!-- ヘッダー / 画面切り替えタブ -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm">
+        <div class="max-w-4xl mx-auto px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                        <i data-lucide="ticket" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h1 class="font-bold text-slate-900 leading-tight text-base sm:text-lg">EventQueue</h1>
+                        <p class="text-[11px] text-slate-500 font-medium">リアルタイム入場待機管理</p>
+                    </div>
+                </div>
+                <span id="header-clock" class="text-xs font-mono font-semibold bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full sm:hidden">--:--</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <!-- タブ切り替え -->
+                <nav class="bg-slate-100 p-1 rounded-xl flex w-full sm:w-auto" aria-label="画面切り替え">
+                    <button id="tab-visitor" onclick="switchView('visitor')" class="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all bg-white text-indigo-600 shadow-sm">
+                        <i data-lucide="smartphone" class="w-4 h-4"></i>
+                        来場者画面
+                    </button>
+                    <button id="tab-staff" onclick="switchView('staff')" class="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all text-slate-500 hover:text-slate-700">
+                        <i data-lucide="layout-dashboard" class="w-4 h-4"></i>
+                        スタッフ管理
+                        <span id="staff-badge-count" class="ml-1 bg-indigo-100 text-indigo-700 text-[11px] px-1.5 py-0.5 rounded-full">0</span>
+                    </button>
+                </nav>
+                <span id="header-clock-desktop" class="hidden sm:inline-block text-xs font-mono font-semibold bg-slate-100 text-slate-600 px-3 py-1.5 rounded-lg">--:--</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- メインコンテンツ -->
+    <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-6 sm:py-8">
+
+        <!-- ========================================== -->
+        <!-- 1. 来場者画面（QR読込後） -->
+        <!-- ========================================== -->
+        <section id="view-visitor" class="space-y-6 max-w-md mx-auto">
+            
+            <!-- 全体の待ち時間サマリーバナー -->
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                        <i data-lucide="clock" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <p class="text-xs font-medium text-slate-500">現在の全体待ち時間（目安）</p>
+                        <p id="visitor-global-wait" class="text-base sm:text-lg font-extrabold text-slate-900">計算中...</p>
+                    </div>
+                </div>
+                <div class="text-right">
+                    <span class="inline-flex items-center gap-1 text-xs font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full">
+                        <i data-lucide="users" class="w-3.5 h-3.5"></i>
+                        <span id="visitor-global-count">0</span>組待ち
+                    </span>
+                </div>
+            </div>
+
+            <!-- 状態A: チケット未取得 -->
+            <div id="visitor-no-ticket" class="bg-white rounded-3xl p-6 sm:p-8 shadow-md border border-slate-200 text-center space-y-6">
+                <div class="w-20 h-20 mx-auto bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center shadow-inner">
+                    <i data-lucide="qr-code" class="w-10 h-10"></i>
+                </div>
+                <div class="space-y-2">
+                    <span class="inline-block bg-indigo-100 text-indigo-700 text-xs font-bold px-3 py-1 rounded-full">QRコード読込完了</span>
+                    <h2 class="text-2xl font-black text-slate-900">イベント入場整理券</h2>
+                    <p class="text-sm text-slate-500 leading-relaxed">
+                        現在混雑しているため、デジタル整理券を発行しております。下のボタンを押して待機列にお並びください。
+                    </p>
+                </div>
+
+                <div class="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+                    <p class="text-xs text-slate-500 font-medium mb-1">今すぐ発行した場合の案内目安</p>
+                    <p id="visitor-preview-wait" class="text-xl font-extrabold text-indigo-600">約 -- 分待ち</p>
+                    <p id="visitor-preview-time" class="text-xs text-slate-500 mt-1">--:-- ごろ入場可能</p>
+                </div>
+
+                <button onclick="issueMyTicket()" class="w-full py-4 px-6 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-bold text-lg rounded-2xl shadow-lg shadow-indigo-200 transition-all flex items-center justify-center gap-2">
+                    <i data-lucide="ticket-plus" class="w-5 h-5"></i>
+                    待機列に並ぶ（整理券を発行）
+                </button>
+            </div>
+
+            <!-- 状態B: チケット取得済み -->
+            <div id="visitor-has-ticket" class="hidden space-y-5">
+                
+                <!-- 入場可能時の特大アラートバナー -->
+                <div id="ready-alert-banner" class="hidden bg-emerald-600 text-white rounded-2xl p-4 shadow-lg shadow-emerald-200 flex items-center gap-3 animate-pulse-soft">
+                    <div class="bg-white/20 p-2 rounded-xl">
+                        <i data-lucide="bell-ring" class="w-6 h-6"></i>
+                    </div>
+                    <div>
+                        <p class="font-black text-base">お待たせいたしました！</p>
+                        <p class="text-xs text-emerald-50 font-medium">入場可能になりました。入口スタッフへこの画面をご提示ください。</p>
+                    </div>
+                </div>
+
+                <!-- メインチケットカード -->
+                <div id="visitor-ticket-card" class="bg-white rounded-3xl overflow-hidden shadow-lg border-2 border-slate-200 transition-colors duration-500">
+                    
+                    <!-- カード上部: ステータス & 番号 -->
+                    <div id="ticket-card-header" class="bg-slate-900 text-white p-6 text-center transition-colors duration-500">
+                        <div class="flex justify-center mb-3">
+                            <span id="my-status-badge" class="inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-xs font-black tracking-wide bg-white/20 text-white">
+                                <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+                                待機中
+                            </span>
+                        </div>
+                        <p class="text-xs text-white/70 font-medium tracking-widest uppercase">あなたの整理番号</p>
+                        <p class="text-5xl sm:text-6xl font-black tracking-tight mt-1 font-mono">
+                            <span class="text-2xl sm:text-3xl font-bold opacity-80 mr-1">No.</span><span id="my-ticket-number">105</span>
+                        </p>
+                    </div>
+
+                    <!-- カード中央: カウントダウン＆入場予定時刻 -->
+                    <div class="p-6 text-center space-y-6">
+                        
+                        <div class="space-y-1">
+                            <p id="my-countdown-label" class="text-xs font-bold text-slate-500">入場まであと</p>
+                            <p id="my-countdown-value" class="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
+                                約 25 分
+                            </p>
+                            <div id="my-estimated-time-box" class="inline-flex items-center gap-1.5 mt-2 bg-indigo-50 text-indigo-700 px-3.5 py-1.5 rounded-full text-sm font-bold">
+                                <i data-lucide="calendar-clock" class="w-4 h-4"></i>
+                                <span id="my-estimated-time">15:20 ごろ入場可能</span>
+                            </div>
+                        </div>
+
+                        <!-- あと何組待ち & 進捗バー -->
+                        <div id="my-progress-section" class="space-y-2 pt-2 border-t border-slate-100">
+                            <div class="flex justify-between items-end text-sm">
+                                <span class="font-bold text-slate-600">現在の順番</span>
+                                <span class="font-black text-slate-900">あと <span id="my-ahead-count" class="text-indigo-600 text-lg">5</span> 組待ち</span>
+                            </div>
+                            <div class="w-full h-3.5 bg-slate-100 rounded-full overflow-hidden p-0.5">
+                                <div id="my-progress-bar" class="h-full bg-indigo-600 rounded-full transition-all duration-700" style="width: 30%;"></div>
+                            </div>
+                            <p class="text-[11px] text-slate-400 text-left">※前の組の案内状況により時間は前後する場合があります。</p>
+                        </div>
+
+                        <!-- 完了メッセージ（入場済みの場合） -->
+                        <div id="my-entered-section" class="hidden bg-slate-50 rounded-2xl p-4 border border-slate-200">
+                            <i data-lucide="check-circle-2" class="w-8 h-8 text-slate-400 mx-auto mb-1"></i>
+                            <p class="text-sm font-bold text-slate-700">ご入場ありがとうございます！</p>
+                            <p class="text-xs text-slate-500 mt-1">イベントをどうぞお楽しみください。</p>
+                        </div>
+
+                    </div>
+                </div>
+
+                <!-- テスト用補助アクション -->
+                <div class="flex items-center justify-between px-2">
+                    <p class="text-[11px] text-slate-400 flex items-center gap-1">
+                        <i data-lucide="info" class="w-3.5 h-3.5"></i>
+                        画面は自動で更新されます
+                    </p>
+                    <button onclick="cancelMyTicket()" class="text-xs font-bold text-rose-500 hover:text-rose-700 underline decoration-rose-200 underline-offset-4">
+                        整理券をキャンセル / 撮り直す
+                    </button>
+                </div>
+            </div>
+        </section>
+
+
+        <!-- ========================================== -->
+        <!-- 2. スタッフ管理画面（運営側） -->
+        <!-- ========================================== -->
+        <section id="view-staff" class="hidden space-y-6">
+            
+            <!-- ダッシュボードKPIカード -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                    <div class="flex items-center gap-2 text-slate-500 text-xs font-bold mb-1">
+                        <i data-lucide="users" class="w-4 h-4 text-indigo-500"></i>
+                        現在の待機組数
+                    </div>
+                    <p class="text-2xl sm:text-3xl font-black text-slate-900">
+                        <span id="staff-kpi-waiting">0</span><span class="text-sm font-bold text-slate-500 ml-1">組</span>
+                    </p>
+                </div>
+
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                    <div class="flex items-center gap-2 text-slate-500 text-xs font-bold mb-1">
+                        <i data-lucide="megaphone" class="w-4 h-4 text-emerald-500"></i>
+                        呼び出し済み（最新）
+                    </div>
+                    <p class="text-2xl sm:text-3xl font-black text-emerald-600 font-mono">
+                        <span id="staff-kpi-called">No.--</span>
+                    </p>
+                </div>
+
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm col-span-2">
+                    <div class="flex items-center gap-2 text-slate-500 text-xs font-bold mb-1">
+                        <i data-lucide="timer" class="w-4 h-4 text-amber-500"></i>
+                        推定待ち時間（新規発行時）
+                    </div>
+                    <p id="staff-kpi-wait-time" class="text-xl sm:text-2xl font-black text-slate-900">
+                        入場まで 約 -- 分待ち
+                    </p>
+                </div>
+            </div>
+
+            <!-- コントロール & QRコードエリア -->
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                
+                <!-- 左カラム: 案内コントロール & 設定 -->
+                <div class="lg:col-span-2 space-y-6">
+                    
+                    <!-- 案内操作パネル -->
+                    <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+                        <h2 class="font-bold text-slate-900 flex items-center gap-2">
+                            <i data-lucide="play-circle" class="w-5 h-5 text-indigo-600"></i>
+                            入場案内コントロール
+                        </h2>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <button onclick="callNext(1)" class="py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-bold rounded-xl shadow-md shadow-emerald-100 transition-all flex items-center justify-center gap-2">
+                                <i data-lucide="user-check" class="w-5 h-5"></i>
+                                次の1組を入場案内
+                            </button>
+                            <button onclick="callNext(5)" class="py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-bold rounded-xl shadow-md shadow-indigo-100 transition-all flex items-center justify-center gap-2">
+                                <i data-lucide="users" class="w-5 h-5"></i>
+                                次の5組をまとめて案内
+                            </button>
+                        </div>
+
+                        <!-- 平均処理時間スライダー -->
+                        <div class="pt-4 border-t border-slate-100 space-y-3">
+                            <div class="flex items-center justify-between">
+                                <label for="service-time-slider" class="text-sm font-bold text-slate-700">1組あたりの平均処理時間</label>
+                                <div class="flex items-center gap-1 bg-indigo-50 px-3 py-1 rounded-lg">
+                                    <input id="service-time-input" type="number" min="1" max="15" value="5" onchange="updateServiceTime(this.value)" class="w-10 bg-transparent text-center font-black text-indigo-700 focus:outline-none">
+                                    <span class="text-xs font-bold text-indigo-600">分 / 組</span>
+                                </div>
+                            </div>
+                            <input id="service-time-slider" type="range" min="1" max="15" value="5" oninput="updateServiceTime(this.value)" class="w-full accent-indigo-600 h-2 bg-slate-200 rounded-lg cursor-pointer">
+                            <div class="flex justify-between text-[11px] text-slate-400 font-medium">
+                                <span>1分（高速）</span>
+                                <span>5分（標準）</span>
+                                <span>15分（丁寧）</span>
+                            </div>
+                            <p class="text-xs text-slate-500">※変更すると、来場者画面の「あと何分」や「何時ごろ」が即座に再計算されます。</p>
+                        </div>
+                    </div>
+
+                    <!-- 待機リスト -->
+                    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                        <div class="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                            <h2 class="font-bold text-slate-900 flex items-center gap-2 text-sm sm:text-base">
+                                <i data-lucide="list-ordered" class="w-4 h-4 text-slate-600"></i>
+                                待機リスト
+                            </h2>
+                            <div class="flex items-center gap-2">
+                                <button onclick="addDummyVisitor()" class="text-xs font-bold bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg flex items-center gap-1 transition-colors">
+                                    <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                                    テスト追加
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="staff-queue-list" class="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
+                            <!-- JSで描画 -->
+                        </div>
+                    </div>
+
+                </div>
+
+                <!-- 右カラム: QRコード表示 & デモ管理 -->
+                <div class="space-y-6">
+                    <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm text-center space-y-4">
+                        <div class="flex items-center justify-center gap-2 text-slate-900 font-bold">
+                            <i data-lucide="qr-code" class="w-5 h-5 text-indigo-600"></i>
+                            会場掲示用 QRコード
+                        </div>
+                        <p class="text-xs text-slate-500">来場者に読み込んでもらい、整理券発行ページへ案内します。</p>
+                        
+                        <div class="bg-slate-50 p-4 rounded-2xl inline-block border border-slate-200 mx-auto">
+                            <div id="qrcode" class="flex justify-center"></div>
+                        </div>
+
+                        <button onclick="addDummyVisitor()" class="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition-colors flex items-center justify-center gap-1.5">
+                            <i data-lucide="user-plus" class="w-4 h-4"></i>
+                            新規待機者を追加（テスト用）
+                        </button>
+                    </div>
+
+                    <!-- デモ用リセット -->
+                    <div class="bg-slate-100 rounded-2xl p-4 border border-slate-200 space-y-2">
+                        <p class="text-xs font-bold text-slate-600">プロトタイプ設定</p>
+                        <p class="text-[11px] text-slate-500">初期サンプルデータ（15組待機・整理券No.101〜）に戻します。</p>
+                        <button onclick="resetDemoData()" class="w-full py-2 px-3 bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 hover:border-rose-200 font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5">
+                            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+                            デモ用データをリセット
+                        </button>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+
+    </main>
+
+    <!-- トースト通知コンテナ -->
+    <div id="toast-container" class="flex flex-col items-center gap-2"></div>
+
+    <!-- アプリケーションロジック -->
+    <script>
+        // ==========================================
+        // 状態管理 (State)
+        // ==========================================
+        const state = {
+            avgServiceMinutes: 5,       // 1組あたりの平均処理時間（分）
+            nextTicketNumber: 101,      // 次に発行する番号
+            lastCalledNumber: 100,      // 最後に呼び出した番号
+            myTicketId: null,           // 来場者画面で保持している自分のチケットID
+            tickets: []                 // { id, number, status: 'waiting'|'ready'|'entered'|'cancelled', issuedAt }
+        };
+
+        // 初期サンプルデータの生成
+        function initSampleData() {
+            state.avgServiceMinutes = 5;
+            state.lastCalledNumber = 100;
+            state.tickets = [];
+
+            // 呼び出し済み（入場済）を少し作成
+            for (let i = 98; i <= 100; i++) {
+                state.tickets.push({
+                    id: `t-${i}`,
+                    number: i,
+                    status: 'entered',
+                    issuedAt: Date.now() - (110 - i) * 60000
+                });
+            }
+
+            // 待機中のサンプルデータを15組作成 (No.101〜115) -> 5分×15組 = 1時間15分待ちの表示をすぐ確認できる
+            for (let i = 101; i <= 115; i++) {
+                state.tickets.push({
+                    id: `t-${i}`,
+                    number: i,
+                    status: 'waiting',
+                    issuedAt: Date.now() - (120 - i) * 60000
+                });
+            }
+            state.nextTicketNumber = 116;
+
+            // 初期状態で自分がNo.106を取得している状態にすると動きが分かりやすい（未取得にしたい場合はnull）
+            // 今回はご要望の「チケット未取得ボタン」も「取得後の表示」も確認しやすいよう、
+            // 初期状態は「未取得」ではなく、ワンクリックで試せるようにしつつ、
+            // ここではNo.104のサンプルチケットを保持しておくか未取得にするか選べます。
+            // 要件に「チケット未取得の場合はボタンを表示」とあるため、初回は未取得(null)にします。
+            state.myTicketId = null;
+        }
+
+        // ==========================================
+        // ユーティリティ関数
+        // ==========================================
+        
+        // 分を「◯時間◯分」または「◯分」にフォーマット
+        function formatWaitTime(minutes) {
+            if (minutes <= 0) return '0 分';
+            if (minutes < 60) return `${minutes} 分`;
+            const h = Math.floor(minutes / 60);
+            const m = minutes % 60;
+            return m === 0 ? `${h} 時間` : `${h} 時間 ${m} 分`;
+        }
+
+        // 現在時刻 + 指定分数後の時刻を HH:MM 形式で返す
+        function getEstimatedTimeString(addMinutes) {
+            const target = new Date(Date.now() + addMinutes * 60000);
+            const hh = String(target.getHours()).padStart(2, '0');
+            const mm = String(target.getMinutes()).padStart(2, '0');
+            return `${hh}:${mm}`;
+        }
+
+        // トースト通知を表示（alert代わり）
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const el = document.createElement('div');
+            const bgColors = {
+                info: 'bg-slate-900 text-white',
+                success: 'bg-emerald-600 text-white',
+                warning: 'bg-amber-500 text-white'
+            };
+            el.className = `toast px-5 py-3 rounded-2xl shadow-xl text-sm font-bold flex items-center gap-2 ${bgColors[type] || bgColors.info}`;
+            el.innerHTML = `<span>${message}</span>`;
+            container.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                el.style.transform = 'translateY(10px)';
+                el.style.transition = 'all 0.3s ease';
+                setTimeout(() => el.remove(), 300);
+            }, 3000);
+        }
+
+        // 時計更新
+        function updateClock() {
+            const now = new Date();
+            const text = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+            document.getElementById('header-clock').textContent = text;
+            document.getElementById('header-clock-desktop').textContent = `現在時刻 ${text}`;
+        }
+
+        // ==========================================
+        // 画面切り替え & 描画
+        // ==========================================
+        function switchView(view) {
+            const isVisitor = view === 'visitor';
+            document.getElementById('view-visitor').classList.toggle('hidden', !isVisitor);
+            document.getElementById('view-staff').classList.toggle('hidden', isVisitor);
+
+            const tabVisitor = document.getElementById('tab-visitor');
+            const tabStaff = document.getElementById('tab-staff');
+
+            if (isVisitor) {
+                tabVisitor.className = 'flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all bg-white text-indigo-600 shadow-sm';
+                tabStaff.className = 'flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all text-slate-500 hover:text-slate-700';
+            } else {
+                tabStaff.className = 'flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all bg-white text-indigo-600 shadow-sm';
+                tabVisitor.className = 'flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all text-slate-500 hover:text-slate-700';
+            }
+            renderAll();
+        }
+
+        // 全体を再描画
+        function renderAll() {
+            const waitingTickets = state.tickets.filter(t => t.status === 'waiting');
+            const readyTickets = state.tickets.filter(t => t.status === 'ready');
+            const totalWaitingCount = waitingTickets.length;
+            const totalWaitMinutes = totalWaitingCount * state.avgServiceMinutes;
+            const formattedTotalWait = formatWaitTime(totalWaitMinutes);
+
+            // スタッフタブのバッジ
+            document.getElementById('staff-badge-count').textContent = totalWaitingCount;
+
+            // --- 1. 来場者画面の描画 ---
+            document.getElementById('visitor-global-count').textContent = totalWaitingCount;
+            document.getElementById('visitor-global-wait').textContent = totalWaitingCount === 0 
+                ? 'すぐに入場できます' 
+                : `入場まで 約 ${formattedTotalWait}待ち`;
+
+            document.getElementById('visitor-preview-wait').textContent = totalWaitingCount === 0
+                ? '待ち時間なし'
+                : `約 ${formattedTotalWait}待ち`;
+            document.getElementById('visitor-preview-time').textContent = `${getEstimatedTimeString(totalWaitMinutes)} ごろ入場可能`;
+
+            const myTicket = state.tickets.find(t => t.id === state.myTicketId);
+            const noTicketEl = document.getElementById('visitor-no-ticket');
+            const hasTicketEl = document.getElementById('visitor-has-ticket');
+
+            if (!myTicket || myTicket.status === 'cancelled') {
+                noTicketEl.classList.remove('hidden');
+                hasTicketEl.classList.add('hidden');
+            } else {
+                noTicketEl.classList.add('hidden');
+                hasTicketEl.classList.remove('hidden');
+
+                document.getElementById('my-ticket-number').textContent = myTicket.number;
+
+                const headerEl = document.getElementById('ticket-card-header');
+                const cardEl = document.getElementById('visitor-ticket-card');
+                const badgeEl = document.getElementById('my-status-badge');
+                const countdownLabel = document.getElementById('my-countdown-label');
+                const countdownVal = document.getElementById('my-countdown-value');
+                const estTimeBox = document.getElementById('my-estimated-time-box');
+                const estTimeText = document.getElementById('my-estimated-time');
+                const readyAlert = document.getElementById('ready-alert-banner');
+                const progressSection = document.getElementById('my-progress-section');
+                const enteredSection = document.getElementById('my-entered-section');
+
+                // リセット
+                readyAlert.classList.add('hidden');
+                progressSection.classList.remove('hidden');
+                enteredSection.classList.add('hidden');
+                estTimeBox.classList.remove('hidden');
+
+                if (myTicket.status === 'ready') {
+                    // 入場可能！
+                    readyAlert.classList.remove('hidden');
+                    cardEl.className = 'bg-white rounded-3xl overflow-hidden shadow-xl border-2 border-emerald-500 transition-colors duration-500';
+                    headerEl.className = 'bg-emerald-600 text-white p-6 text-center transition-colors duration-500';
+                    badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-white animate-ping"></span> 入場可能！`;
+                    badgeEl.className = 'inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-xs font-black tracking-wide bg-white/25 text-white';
+
+                    countdownLabel.textContent = 'ステータス';
+                    countdownVal.textContent = 'ご案内中です！';
+                    countdownVal.className = 'text-3xl sm:text-4xl font-black text-emerald-600 tracking-tight';
+                    estTimeBox.className = 'inline-flex items-center gap-1.5 mt-2 bg-emerald-50 text-emerald-700 px-3.5 py-1.5 rounded-full text-sm font-bold';
+                    estTimeText.textContent = '入口までお越しください';
+
+                    document.getElementById('my-ahead-count').textContent = '0';
+                    document.getElementById('my-progress-bar').style.width = '100%';
+                    document.getElementById('my-progress-bar').className = 'h-full bg-emerald-500 rounded-full transition-all duration-700';
+
+                } else if (myTicket.status === 'entered') {
+                    // 入場済み
+                    cardEl.className = 'bg-white rounded-3xl overflow-hidden shadow-md border-2 border-slate-200 transition-colors duration-500';
+                    headerEl.className = 'bg-slate-600 text-white p-6 text-center transition-colors duration-500';
+                    badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-300"></span> 入場済`;
+                    badgeEl.className = 'inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-xs font-black tracking-wide bg-white/20 text-white';
+
+                    countdownLabel.textContent = 'ステータス';
+                    countdownVal.textContent = 'チェックイン済';
+                    countdownVal.className = 'text-2xl sm:text-3xl font-black text-slate-600 tracking-tight';
+                    estTimeBox.classList.add('hidden');
+                    progressSection.classList.add('hidden');
+                    enteredSection.classList.remove('hidden');
+
+                } else {
+                    // 待機中
+                    const myIndex = waitingTickets.findIndex(t => t.id === myTicket.id);
+                    const aheadCount = myIndex >= 0 ? myIndex : 0; // 自分の前に何組いるか
+                    const waitMinutes = (aheadCount + 1) * state.avgServiceMinutes;
+                    const isSoon = aheadCount <= 2; // あと2組以下なら「まもなく案内」
+
+                    if (isSoon) {
+                        cardEl.className = 'bg-white rounded-3xl overflow-hidden shadow-lg border-2 border-amber-400 transition-colors duration-500';
+                        headerEl.className = 'bg-amber-500 text-white p-6 text-center transition-colors duration-500';
+                        badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-white animate-pulse"></span> まもなく案内`;
+                        badgeEl.className = 'inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-xs font-black tracking-wide bg-white/25 text-white';
+                        countdownVal.className = 'text-3xl sm:text-4xl font-black text-amber-600 tracking-tight';
+                        estTimeBox.className = 'inline-flex items-center gap-1.5 mt-2 bg-amber-50 text-amber-700 px-3.5 py-1.5 rounded-full text-sm font-bold';
+                        document.getElementById('my-progress-bar').className = 'h-full bg-amber-500 rounded-full transition-all duration-700';
+                    } else {
+                        cardEl.className = 'bg-white rounded-3xl overflow-hidden shadow-lg border-2 border-slate-200 transition-colors duration-500';
+                        headerEl.className = 'bg-slate-900 text-white p-6 text-center transition-colors duration-500';
+                        badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-indigo-400"></span> 待機中`;
+                        badgeEl.className = 'inline-flex items-center gap-1.5 px-4 py-1 rounded-full text-xs font-black tracking-wide bg-white/20 text-white';
+                        countdownVal.className = 'text-3xl sm:text-4xl font-black text-slate-900 tracking-tight';
+                        estTimeBox.className = 'inline-flex items-center gap-1.5 mt-2 bg-indigo-50 text-indigo-700 px-3.5 py-1.5 rounded-full text-sm font-bold';
+                        document.getElementById('my-progress-bar').className = 'h-full bg-indigo-600 rounded-full transition-all duration-700';
+                    }
+
+                    countdownLabel.textContent = '入場まであと';
+                    countdownVal.textContent = `約 ${formatWaitTime(waitMinutes)}`;
+                    estTimeText.textContent = `${getEstimatedTimeString(waitMinutes)} ごろ入場可能`;
+
+                    document.getElementById('my-ahead-count').textContent = aheadCount;
+                    // 進捗バー（簡易的に20組を最大とした割合）
+                    const progress = Math.max(8, Math.min(95, 100 - (aheadCount / Math.max(10, totalWaitingCount)) * 90));
+                    document.getElementById('my-progress-bar').style.width = `${progress}%`;
+                }
+            }
+
+            // --- 2. スタッフ管理画面の描画 ---
+            document.getElementById('staff-kpi-waiting').textContent = totalWaitingCount;
+            document.getElementById('staff-kpi-called').textContent = state.lastCalledNumber > 0 ? `No.${state.lastCalledNumber}` : '--';
+            document.getElementById('staff-kpi-wait-time').textContent = totalWaitingCount === 0
+                ? '現在待ち時間なし（すぐ案内可）'
+                : `入場まで 約 ${formattedTotalWait}待ち`;
+
+            document.getElementById('service-time-slider').value = state.avgServiceMinutes;
+            document.getElementById('service-time-input').value = state.avgServiceMinutes;
+
+            // 待機リスト描画（ready + waitingを表示）
+            const listContainer = document.getElementById('staff-queue-list');
+            const activeTickets = [...readyTickets, ...waitingTickets];
+
+            if (activeTickets.length === 0) {
+                listContainer.innerHTML = `
+                    <div class="p-8 text-center text-slate-400 text-sm">
+                        <p class="font-bold">現在待機中の来場者はいません</p>
+                        <p class="text-xs mt-1">「テスト追加」ボタンでサンプルを追加できます</p>
+                    </div>
+                `;
+            } else {
+                listContainer.innerHTML = activeTickets.map((t, idx) => {
+                    const isReady = t.status === 'ready';
+                    const isMe = t.id === state.myTicketId;
+                    const waitingPos = waitingTickets.findIndex(w => w.id === t.id);
+                    const estMin = isReady ? 0 : (waitingPos + 1) * state.avgServiceMinutes;
+
+                    return `
+                        <div class="p-3.5 sm:px-5 flex items-center justify-between gap-3 ${isReady ? 'bg-emerald-50/60' : 'hover:bg-slate-50'} transition-colors">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <div class="font-mono font-black text-lg ${isReady ? 'text-emerald-700' : 'text-slate-900'} w-16 shrink-0">
+                                    No.${t.number}
+                                </div>
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                        ${isReady 
+                                            ? `<span class="text-[11px] font-bold bg-emerald-600 text-white px-2 py-0.5 rounded-full">案内中</span>`
+                                            : `<span class="text-[11px] font-bold bg-slate-200 text-slate-700 px-2 py-0.5 rounded-full">待機中</span>`
+                                        }
+                                        ${isMe ? `<span class="text-[10px] font-bold bg-indigo-600 text-white px-2 py-0.5 rounded-full">あなたの番号</span>` : ''}
+                                    </div>
+                                    <p class="text-xs text-slate-500 mt-0.5">
+                                        ${isReady ? '入場チェックイン待ち' : `あと約 ${formatWaitTime(estMin)} (${getEstimatedTimeString(estMin)}ごろ)`}
+                                    </p>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                ${isReady ? `
+                                    <button onclick="markEntered('${t.id}')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-lg transition-colors">
+                                        入場済にする
+                                    </button>
+                                ` : `
+                                    <button onclick="callSpecific('${t.id}')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors">
+                                        案内
+                                    </button>
+                                `}
+                                <button onclick="cancelTicket('${t.id}')" class="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors" title="キャンセル">
+                                    <i data-lucide="x" class="w-4 h-4"></i>
+                                </button>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            // アイコン再描画
+            lucide.createIcons();
+        }
+
+        // ==========================================
+        // アクション関数
+        // ==========================================
+
+        // 来場者画面：自分の整理券を発行
+        function issueMyTicket() {
+            const num = state.nextTicketNumber++;
+            const newTicket = {
+                id: `t-${num}-${Date.now()}`,
+                number: num,
+                status: 'waiting',
+                issuedAt: Date.now()
+            };
+            state.tickets.push(newTicket);
+            state.myTicketId = newTicket.id;
+            showToast(`整理券 No.${num} を発行しました！`, 'success');
+            renderAll();
+        }
+
+        // 来場者画面：自分の整理券をキャンセル
+        function cancelMyTicket() {
+            if (!state.myTicketId) return;
+            const ticket = state.tickets.find(t => t.id === state.myTicketId);
+            if (ticket) ticket.status = 'cancelled';
+            state.myTicketId = null;
+            showToast('整理券をキャンセルしました。', 'info');
+            renderAll();
+        }
+
+        // スタッフ画面：次のN組を案内（readyにする）
+        function callNext(count) {
+            const waiting = state.tickets.filter(t => t.status === 'waiting');
+            if (waiting.length === 0) {
+                showToast('待機中の来場者はいません。', 'warning');
+                return;
+            }
+            const targets = waiting.slice(0, count);
+            targets.forEach(t => {
+                t.status = 'ready';
+                if (t.number > state.lastCalledNumber) {
+                    state.lastCalledNumber = t.number;
+                }
+            });
+            const nums = targets.map(t => `No.${t.number}`).join(', ');
+            showToast(`${targets.length}組を案内しました (${nums})`, 'success');
+            renderAll();
+        }
+
+        // スタッフ画面：個別案内
+        function callSpecific(id) {
+            const t = state.tickets.find(x => x.id === id);
+            if (!t) return;
+            t.status = 'ready';
+            if (t.number > state.lastCalledNumber) state.lastCalledNumber = t.number;
+            showToast(`No.${t.number} を案内中にしました`, 'success');
+            renderAll();
+        }
+
+        // スタッフ画面：入場済にする
+        function markEntered(id) {
+            const t = state.tickets.find(x => x.id === id);
+            if (!t) return;
+            t.status = 'entered';
+            showToast(`No.${t.number} を入場済にしました`, 'info');
+            renderAll();
+        }
+
+        // スタッフ画面：個別キャンセル
+        function cancelTicket(id) {
+            const t = state.tickets.find(x => x.id === id);
+            if (!t) return;
+            t.status = 'cancelled';
+            showToast(`No.${t.number} をキャンセルしました`, 'info');
+            renderAll();
+        }
+
+        // スタッフ画面：テスト待機者追加
+        function addDummyVisitor() {
+            const num = state.nextTicketNumber++;
+            state.tickets.push({
+                id: `t-${num}-${Date.now()}`,
+                number: num,
+                status: 'waiting',
+                issuedAt: Date.now()
+            });
+            showToast(`テスト用待機者 No.${num} を追加しました`, 'info');
+            renderAll();
+        }
+
+        // 平均処理時間の更新
+        function updateServiceTime(val) {
+            const num = Math.max(1, Math.min(15, parseInt(val, 10) || 1));
+            state.avgServiceMinutes = num;
+            renderAll();
+        }
+
+        // デモデータリセット
+        function resetDemoData() {
+            initSampleData();
+            showToast('デモ用データを初期状態にリセットしました', 'info');
+            renderAll();
+        }
+
+        // QRコード生成
+        function initQRCode() {
+            const qrContainer = document.getElementById('qrcode');
+            qrContainer.innerHTML = '';
+            new QRCode(qrContainer, {
+                text: window.location.href || 'https://example.com/event-queue',
+                width: 140,
+                height: 140,
+                colorDark: '#0f172a',
+                colorLight: '#f8fafc',
+                correctLevel: QRCode.CorrectLevel.H
+            });
+        }
+
+        // ==========================================
+        // 初期化
+        // ==========================================
+        window.addEventListener('DOMContentLoaded', () => {
+            initSampleData();
+            initQRCode();
+            updateClock();
+            setInterval(updateClock, 10000);
+            renderAll();
+        });
+    </script>
+</body>
+</html>
